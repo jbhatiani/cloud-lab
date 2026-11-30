@@ -3,17 +3,15 @@ name: Provision Landing Zone
 on:
   workflow_dispatch:
 
-permissions:
-  id-token: write
-  contents: read
-
-defaults:
-  run:
-    working-directory: ./terraform
-
 jobs:
   provision:
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        working-directory: ./terraform
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,25 +21,19 @@ jobs:
         with:
           terraform_wrapper: false
 
-      - name: Login to Azure via OIDC (no subscription required)
-        run: |
-          OIDC_TOKEN=$(curl -sS -H "Metadata:true" \
-            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&api-version=2020-06-01")
-          JWT=$(echo "$OIDC_TOKEN" | jq -r '.value')
-          az login --service-principal \
-            -u "${{ secrets.AZURE_CLIENT_ID }}" \
-            -t "${{ secrets.AZURE_TENANT_ID }}" \
-            --federated-token "$JWT" \
-            --allow-no-subscriptions
-        env:
-          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
 
-      - name: Create sub-landing-zone and capture new Subscription ID
+      - name: Create sub-landing-zone and capture Subscription ID
         id: create_sub
+        shell: bash
         run: |
           ALIAS_NAME="sub-landing-zone-alias"
+          ALIAS_URI="https://management.azure.com/providers/Microsoft.Subscription/aliases/${ALIAS_NAME}?api-version=2024-08-01"
           BODY=$(jq -n \
             --arg name "sub-landing-zone" \
             --arg scope "${{ secrets.AZURE_BILLING_SCOPE }}" \
@@ -53,18 +45,32 @@ jobs:
               }
             }')
 
-          RESP=$(az rest --method PUT \
-            --uri "https://management.azure.com/providers/Microsoft.Subscription/aliases/${ALIAS_NAME}?api-version=2024-08-01" \
-            --body "$BODY")
+          az rest --method PUT --uri "$ALIAS_URI" --body "$BODY" > /dev/null
 
-          SUB_ID=$(echo "$RESP" | jq -r '.properties.subscriptionId // empty')
+          SUB_ID=""
+          STATE=""
+          for i in $(seq 1 30); do
+            RESP=$(az rest --method GET --uri "$ALIAS_URI")
+            STATE=$(echo "$RESP" | jq -r '.properties.provisioningState // empty')
+            SUB_ID=$(echo "$RESP" | jq -r '.properties.subscriptionId // empty')
+            if [ "$STATE" = "Succeeded" ] && [ -n "$SUB_ID" ]; then
+              break
+            fi
+            sleep 5
+          done
+
+          if [ -z "$SUB_ID" ]; then
+            echo "Timed out waiting for subscriptionId (state: $STATE)" >&2
+            exit 1
+          fi
+
           echo "::add-mask::$SUB_ID"
           echo "subscription_id=$SUB_ID" >> "$GITHUB_OUTPUT"
 
       - name: Terraform Init
         run: terraform init -input=false
 
-      - name: Terraform Apply (MG association + RBAC on new sub)
+      - name: Terraform Apply
         env:
           ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
