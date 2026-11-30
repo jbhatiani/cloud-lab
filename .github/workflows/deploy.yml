@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           ALIAS_NAME="sub-landing-zone-alias"
-          ALIAS_URI="https://management.azure.com/providers/Microsoft.Subscription/aliases/${ALIAS_NAME}?api-version=2024-08-01"
+          ALIAS_URI="https://management.azure.com/providers/Microsoft.Subscription/aliases/${ALIAS_NAME}?api-version=2024-08-01-preview"
           BODY=$(jq -n \
             --arg name "sub-landing-zone" \
             --arg scope "${{ secrets.AZURE_BILLING_SCOPE }}" \
@@ -41,7 +41,7 @@ jobs:
               properties: {
                 displayName: $name,
                 workload: "Production",
-                billingScopeId: $scope
+                billingScope: $scope
               }
             }')
 
