@@ -19,8 +19,11 @@ variable "subscription_id" {
 
 variable "oidc_sp_object_id" {
   type      = string
+  default   = ""
   sensitive = true
 }
+
+data "azurerm_client_config" "current" {}
 
 data "azurerm_management_group" "mg" {
   name = "mg-enterprise-landing-zones"
@@ -34,7 +37,7 @@ resource "azurerm_management_group_subscription_association" "mg" {
 resource "azurerm_role_assignment" "rbac" {
   scope                = "/subscriptions/${var.subscription_id}"
   role_definition_name = "Contributor"
-  principal_id         = var.oidc_sp_object_id
+  principal_id         = var.oidc_sp_object_id != "" ? var.oidc_sp_object_id : data.azurerm_client_config.current.object_id
 }
 
 output "subscription_id" {
