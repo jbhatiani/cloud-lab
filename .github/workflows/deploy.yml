@@ -23,18 +23,56 @@ jobs:
         with:
           terraform_wrapper: false
 
+      - name: Login to Azure via OIDC (no subscription required)
+        run: |
+          OIDC_TOKEN=$(curl -sS -H "Metadata:true" \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&api-version=2020-06-01")
+          JWT=$(echo "$OIDC_TOKEN" | jq -r '.value')
+          az login --service-principal \
+            -u "${{ secrets.AZURE_CLIENT_ID }}" \
+            -t "${{ secrets.AZURE_TENANT_ID }}" \
+            --federated-token "$JWT" \
+            --allow-no-subscriptions
+        env:
+          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
+
+      - name: Create sub-landing-zone and capture new Subscription ID
+        id: create_sub
+        run: |
+          ALIAS_NAME="sub-landing-zone-alias"
+          BODY=$(jq -n \
+            --arg name "sub-landing-zone" \
+            --arg scope "${{ secrets.AZURE_BILLING_SCOPE }}" \
+            '{
+              properties: {
+                displayName: $name,
+                workload: "Production",
+                billingScopeId: $scope
+              }
+            }')
+
+          RESP=$(az rest --method PUT \
+            --uri "https://management.azure.com/providers/Microsoft.Subscription/aliases/${ALIAS_NAME}?api-version=2024-08-01" \
+            --body "$BODY")
+
+          SUB_ID=$(echo "$RESP" | jq -r '.properties.subscriptionId // empty')
+          echo "::add-mask::$SUB_ID"
+          echo "subscription_id=$SUB_ID" >> "$GITHUB_OUTPUT"
+
       - name: Terraform Init
         run: terraform init -input=false
 
-      - name: Terraform Apply
+      - name: Terraform Apply (MG association + RBAC on new sub)
         env:
           ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: "00000000-0000-0000-0000-000000000000"
-          ARM_USE_CLI: "false"
+          ARM_SUBSCRIPTION_ID: ${{ steps.create_sub.outputs.subscription_id }}
+          ARM_USE_OIDC: "true"
           ARM_OIDC_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
           ARM_OIDC_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
         run: |
           terraform apply -auto-approve -input=false \
-            -var="billing_scope_id=${{ secrets.AZURE_BILLING_SCOPE }}" \
+            -var="subscription_id=${{ steps.create_sub.outputs.subscription_id }}" \
             -var="oidc_sp_object_id=${{ secrets.AZURE_OIDC_SP_OBJECT_ID }}"
