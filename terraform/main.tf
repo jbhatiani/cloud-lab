@@ -10,6 +10,7 @@ terraform {
 provider "azurerm" {
   features {}
   use_oidc                        = true
+  use_cli                         = false
   resource_provider_registrations = "none"
 }
 
