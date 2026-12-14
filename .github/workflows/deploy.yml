@@ -1,17 +1,14 @@
-name: Provision MG and Prod Landing Zone Subscription
+name: Provision Prod Landing Zone
 
 on:
   workflow_dispatch:
 
 jobs:
-  provision-mg-and-sub:
+  provision-landing-zone:
     runs-on: ubuntu-latest
     permissions:
       id-token: write
-      contents: read
-    defaults:
-      run:
-        working-directory: ./terraform
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,70 +25,46 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
 
-      - name: Ensure Management Group exists
-        shell: bash
-        run: |
-          MG_ID="mg-enterprise-landing-zones"
-          MG_DISPLAY_NAME="Enterprise Landing Zones"
-
-          if az account management-group show --name "$MG_ID" > /dev/null 2>&1; then
-            echo "Management group '$MG_ID' already exists."
-          else
-            echo "Management group '$MG_ID' not found. Creating..."
-            az account management-group create \
-              --name "$MG_ID" \
-              --display-name "$MG_DISPLAY_NAME" > /dev/null
-          fi
-
-      - name: Create prod-landingzone and capture Subscription ID
-        id: create_sub
-        shell: bash
-        run: |
-          ALIAS_NAME="prod-landingzone-alias"
-          ALIAS_URI="https://management.azure.com/providers/Microsoft.Subscription/aliases/${ALIAS_NAME}?api-version=2024-08-01-preview"
-          BODY=$(jq -n \
-            --arg name "prod-landingzone" \
-            --arg scope "${{ secrets.AZURE_BILLING_SCOPE }}" \
-            '{
-              properties: {
-                displayName: $name,
-                workload: "Production",
-                billingScope: $scope
-              }
-            }')
-
-          az rest --method PUT --uri "$ALIAS_URI" --body "$BODY" > /dev/null
-
-          SUB_ID=""
-          STATE=""
-          for i in $(seq 1 30); do
-            RESP=$(az rest --method GET --uri "$ALIAS_URI")
-            STATE=$(echo "$RESP" | jq -r '.properties.provisioningState // empty')
-            SUB_ID=$(echo "$RESP" | jq -r '.properties.subscriptionId // empty')
-            if [ "$STATE" = "Succeeded" ] && [ -n "$SUB_ID" ]; then
-              break
-            fi
-            sleep 5
-          done
-
-          if [ -z "$SUB_ID" ]; then
-            echo "Timed out waiting for subscriptionId (state: $STATE)" >&2
-            exit 1
-          fi
-
-          echo "::add-mask::$SUB_ID"
-          echo "subscription_id=$SUB_ID" >> "$GITHUB_OUTPUT"
-
-      - name: Terraform Init
-        run: terraform init -input=false
-
-      - name: Terraform Apply
+      - name: Apply Management Group (main.tf)
+        working-directory: ./terraform/mg
         env:
           ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ steps.create_sub.outputs.subscription_id }}
           ARM_USE_OIDC: "true"
         run: |
-          terraform apply -auto-approve -input=false \
-            -var="subscription_id=${{ steps.create_sub.outputs.subscription_id }}" \
-            -var="oidc_sp_object_id=${{ secrets.AZURE_OIDC_SP_OBJECT_ID }}"
+          terraform init -input=false
+          terraform apply -state=../mg.tfstate -auto-approve -input=false
+
+      - name: Apply Subscription and MG Association (sub-prod-landingzone.tf)
+        working-directory: ./terraform/sub-prod
+        env:
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_USE_OIDC: "true"
+          TF_VAR_billing_scope_id: ${{ secrets.AZURE_BILLING_SCOPE }}
+          TF_VAR_prod_subscription_id: ${{ secrets.PROD_LANDINGZONE_SUB_ID }}
+        run: |
+          terraform init -input=false
+          terraform apply -state=../sub-prod.tfstate -auto-approve -input=false
+
+      - name: Apply Prod Resource Group (rg-prod.tf)
+        working-directory: ./terraform/rg
+        env:
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.PROD_LANDINGZONE_SUB_ID }}
+          ARM_USE_OIDC: "true"
+        run: |
+          terraform init -input=false
+          terraform apply -state=../rg-prod.tfstate -auto-approve -input=false
+
+      - name: Commit and Push State Files to GitHub
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f terraform/mg.tfstate terraform/sub-prod.tfstate terraform/rg-prod.tfstate 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Terraform state files [skip ci]"
+            git push
+          fi

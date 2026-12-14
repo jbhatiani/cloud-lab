@@ -1,0 +1,97 @@
+name: Provision MG and Prod Landing Zone Subscription
+
+on:
+  workflow_dispatch:
+
+jobs:
+  provision-mg-and-sub:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        working-directory: ./terraform
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Ensure Management Group exists
+        shell: bash
+        run: |
+          MG_ID="mg-enterprise-landing-zones"
+          MG_DISPLAY_NAME="Enterprise Landing Zones"
+
+          if az account management-group show --name "$MG_ID" > /dev/null 2>&1; then
+            echo "Management group '$MG_ID' already exists."
+          else
+            echo "Management group '$MG_ID' not found. Creating..."
+            az account management-group create \
+              --name "$MG_ID" \
+              --display-name "$MG_DISPLAY_NAME" > /dev/null
+          fi
+
+      - name: Create prod-landingzone and capture Subscription ID
+        id: create_sub
+        shell: bash
+        run: |
+          ALIAS_NAME="prod-landingzone-alias"
+          ALIAS_URI="https://management.azure.com/providers/Microsoft.Subscription/aliases/${ALIAS_NAME}?api-version=2024-08-01-preview"
+          BODY=$(jq -n \
+            --arg name "prod-landingzone" \
+            --arg scope "${{ secrets.AZURE_BILLING_SCOPE }}" \
+            '{
+              properties: {
+                displayName: $name,
+                workload: "Production",
+                billingScope: $scope
+              }
+            }')
+
+          az rest --method PUT --uri "$ALIAS_URI" --body "$BODY" > /dev/null
+
+          SUB_ID=""
+          STATE=""
+          for i in $(seq 1 30); do
+            RESP=$(az rest --method GET --uri "$ALIAS_URI")
+            STATE=$(echo "$RESP" | jq -r '.properties.provisioningState // empty')
+            SUB_ID=$(echo "$RESP" | jq -r '.properties.subscriptionId // empty')
+            if [ "$STATE" = "Succeeded" ] && [ -n "$SUB_ID" ]; then
+              break
+            fi
+            sleep 5
+          done
+
+          if [ -z "$SUB_ID" ]; then
+            echo "Timed out waiting for subscriptionId (state: $STATE)" >&2
+            exit 1
+          fi
+
+          echo "::add-mask::$SUB_ID"
+          echo "subscription_id=$SUB_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Terraform Apply
+        env:
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ steps.create_sub.outputs.subscription_id }}
+          ARM_USE_OIDC: "true"
+        run: |
+          terraform apply -auto-approve -input=false \
+            -var="subscription_id=${{ steps.create_sub.outputs.subscription_id }}" \
+            -var="oidc_sp_object_id=${{ secrets.AZURE_OIDC_SP_OBJECT_ID }}"
