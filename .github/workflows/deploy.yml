@@ -35,6 +35,17 @@ jobs:
           TF_VAR_prod_subscription_id: ${{ secrets.PROD_LANDINGZONE_SUB_ID }}
         run: |
           set -euo pipefail
+
+          if [ -z "${TF_VAR_prod_subscription_id:-}" ]; then
+            echo "Error: PROD_LANDINGZONE_SUB_ID secret is empty or missing." >&2
+            exit 1
+          fi
+
+          if [ ! -f "main.tf" ]; then
+            echo "Error: ./terraform/main.tf is missing in the checked-out repository." >&2
+            exit 1
+          fi
+
           terraform init -input=false
 
           STATE_FILE="landing-zone.tfstate"
@@ -74,10 +85,12 @@ jobs:
           ARM_USE_OIDC: "true"
           TF_VAR_prod_subscription_id: ${{ secrets.PROD_LANDINGZONE_SUB_ID }}
         run: |
+          set -euo pipefail
           terraform apply -state=landing-zone.tfstate -auto-approve -input=false
 
       - name: Commit and Push State File to GitHub
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f terraform/landing-zone.tfstate
