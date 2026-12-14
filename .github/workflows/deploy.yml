@@ -2,6 +2,12 @@ name: Provision Prod Landing Zone
 
 on:
   workflow_dispatch:
+    inputs:
+      subscription_id:
+        description: "Azure Subscription GUID (fallback if PROD_LANDINGZONE_SUB_ID secret is not set)"
+        required: false
+        type: string
+        default: ""
 
 jobs:
   provision-landing-zone:
@@ -30,14 +36,14 @@ jobs:
         env:
           ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ secrets.PROD_LANDINGZONE_SUB_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.PROD_LANDINGZONE_SUB_ID || inputs.subscription_id }}
           ARM_USE_OIDC: "true"
-          TF_VAR_prod_subscription_id: ${{ secrets.PROD_LANDINGZONE_SUB_ID }}
+          TF_VAR_prod_subscription_id: ${{ secrets.PROD_LANDINGZONE_SUB_ID || inputs.subscription_id }}
         run: |
           set -euo pipefail
 
           if [ -z "${TF_VAR_prod_subscription_id:-}" ]; then
-            echo "Error: PROD_LANDINGZONE_SUB_ID secret is empty or missing." >&2
+            echo "Error: Neither PROD_LANDINGZONE_SUB_ID secret nor workflow input subscription_id was provided." >&2
             exit 1
           fi
 
@@ -81,9 +87,9 @@ jobs:
         env:
           ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ secrets.PROD_LANDINGZONE_SUB_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.PROD_LANDINGZONE_SUB_ID || inputs.subscription_id }}
           ARM_USE_OIDC: "true"
-          TF_VAR_prod_subscription_id: ${{ secrets.PROD_LANDINGZONE_SUB_ID }}
+          TF_VAR_prod_subscription_id: ${{ secrets.PROD_LANDINGZONE_SUB_ID || inputs.subscription_id }}
         run: |
           set -euo pipefail
           terraform apply -state=landing-zone.tfstate -auto-approve -input=false
